@@ -1,0 +1,160 @@
+import asyncio, sys, openpyxl
+from playwright.async_api import async_playwright
+from _env import CHROME, WORKBOOK, DEFAULT_URL, SERVER_URL, env_login, env_time, env_mutate
+URL = sys.argv[1] if len(sys.argv)>1 else DEFAULT_URL
+R=[]
+def check(n, ok, info=""): R.append((n,ok)); print(("PASS " if ok else "FAIL ")+n+(f"  [{info}]" if info else ""))
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path=CHROME, args=["--allow-file-access-from-files"])
+        ctx = await b.new_context(viewport={"width":1440,"height":1000}, accept_downloads=True); pg = await ctx.new_page(); errs=[]
+        pg.on("pageerror", lambda e: errs.append("PAGEERROR "+str(e)))
+        pg.on("console", lambda m: errs.append("console: "+m.text) if m.type=="error" and "net::" not in m.text else None)
+        W = lambda ms=500: pg.wait_for_timeout(ms)
+        clear = lambda: pg.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove())")
+        L = lambda did, day: pg.evaluate(f"(BDCC.data().leads['{did}']||{{}})['{day}']||null")
+        async def logout():
+            await pg.click("#profileBtn"); await pg.click("#profileDD [data-logout]"); await W(300); await pg.click(".modal [data-act='yes']"); await W(500)
+        async def login(who): await env_login(pg, who); await W(1600); await clear()
+        async def lm(): await pg.goto(URL+"#lead-management"); await W(1100); await clear()
+        rows = lambda: pg.evaluate("[...document.querySelectorAll('#lmEntry .lm-row[data-did]')].map(r=>[r.dataset.did, r.className.match(/s-(\\w+)/)[1]])")
+        kpis = lambda: pg.evaluate("[...document.querySelectorAll('#lmKpis .kpi')].map(k=>k.innerText.replace(/\\s+/g,' '))")
+        await pg.goto(URL); await W(600); await login('admin')
+        await pg.goto(URL+"#dealer-management"); await W(1100); await pg.click("[data-dm='import']"); await W(400)
+        await pg.set_input_files("#wiFile", WORKBOOK); await W(700); await pg.click("[data-wi='validate']"); await W(800); await pg.click("[data-wi='go']"); await W(900); await pg.click("#wiDone"); await W(800)
+        T = await pg.evaluate("BDCC.data().meta.generatedFor")
+        await logout(); await login('rm.thilan'); await lm()
+        head = await pg.evaluate("[document.querySelector('.rm-head h2').innerText, document.querySelector('#lmDate').innerText, document.querySelector('.lm-today-badge').innerText]")
+        k0 = await kpis(); r0 = await rows()
+        await pg.screenshot(path="01-start.png", full_page=True)
+        check("00 page header, date, badge, 5 KPIs with Not Reported, 4 assigned dealers pending", head[0]=='Lead Management' and 'December 2026' in head[1] and "TODAY" in head[2].upper() and len(k0)==5 and 'Not Reported' in k0[0] and 'Not Reported' in k0[4] and len(r0)==4 and all(s=='pending' for _,s in r0), f"{head} {k0[0]} {len(r0)}")
+        A,B,C,D = [x[0] for x in r0]
+        # 1 single entry
+        await pg.fill(f".lm-row[data-did='{A}'] .lm-in", "5"); await pg.click(f".lm-row[data-did='{A}'] [data-lm='save']"); await W(700); await clear()
+        ra = await L(A,T); k1 = await kpis()
+        check("01 enter today's leads for one dealer", ra and ra['c']==5 and ra['by']=='RM-004' and ra['byName'] and ra['id'].startswith('LD-') and k1[0].startswith("Today's Leads 5") and 'Dealers Reported 1' in k1[1], f"{ra} | {k1[:2]}")
+        # validation
+        bad=[]
+        for v in ["2.5","abc","-1"]:
+            await pg.fill(f".lm-row[data-did='{B}'] .lm-in", v); await W(150)
+            e = await pg.evaluate(f"(document.querySelector(\".lm-row[data-did='{B}'] .lm-err\")||{{}}).textContent||''")
+            await pg.click(f".lm-row[data-did='{B}'] [data-lm='save']"); await W(300)
+            bad.append((v, 'Whole numbers' in e, await L(B,T)))
+        await pg.fill(f".lm-row[data-did='{B}'] .lm-in", ""); await pg.click(f".lm-row[data-did='{B}'] [data-lm='save']"); await W(300)
+        blankmsg = await pg.evaluate(f"(document.querySelector(\".lm-row[data-did='{B}'] .lm-err\")||{{}}).textContent||''")
+        check("02 rejects decimals, letters, negatives; blank is never saved", all(x[1] and x[2] is None for x in bad) and 'Type the number' in blankmsg and await L(B,T) is None, f"{bad} | {blankmsg}")
+        # stepper
+        await pg.click(f".lm-row[data-did='{B}'] [data-lm='plus']"); await pg.click(f".lm-row[data-did='{B}'] [data-lm='plus']"); await pg.click(f".lm-row[data-did='{B}'] [data-lm='plus']"); await pg.click(f".lm-row[data-did='{B}'] [data-lm='minus']")
+        sv = await pg.input_value(f".lm-row[data-did='{B}'] .lm-in")
+        # bulk with a zero
+        await pg.fill(f".lm-row[data-did='{C}'] .lm-in", "0")
+        await pg.click("[data-lm='saveall']"); await W(500)
+        dlg = await pg.evaluate("(document.querySelector('.modal')||{}).innerText||''")
+        await pg.screenshot(path="02-zero-confirm.png")
+        await pg.click(".modal [data-act='yes']"); await W(900)
+        summ = await pg.evaluate("(document.querySelector('.modal')||{}).innerText||''"); await pg.screenshot(path="03-summary.png")
+        await pg.click(".modal [data-close]"); await W(400); await clear()
+        rb, rc = await L(B,T), await L(C,T)
+        check("03 plus/minus stepper works", sv=='2', sv)
+        check("04 Save All: zero needs confirmation; summary 2 updated / 2 leads / 1 zero / 1 remaining", 'Confirm Zero Leads' in dlg and 'Yes, Confirm Zero' in dlg and rb['c']==2 and rc['c']==0 and rc['z'] and 'Daily Update Successful' in summ and summ.replace('\n',' ').count('2')>=2 and '1 Zero leads confirmed' in summ.replace('\n',' ') and '1 Dealers remaining' in summ.replace('\n',' '), summ.replace('\n',' '))
+        # zero button cancel -> stays pending
+        await pg.click(f".lm-row[data-did='{D}'] [data-lm='zero']"); await W(400); await pg.click(".modal [data-act='no']"); await W(400)
+        rd = await L(D,T); r1 = await rows(); prog = await pg.inner_text(".lm-progress")
+        badges = await pg.evaluate("[...document.querySelectorAll('#lmEntry .lm-row[data-did] .lm-status .badge')].map(b=>b.textContent+'|'+getComputedStyle(b).color)")
+        check("05 cancelled zero stays Pending; order pending→submitted→zero; progress 3 of 4 = 75%", rd is None and [s for _,s in r1]==['pending','submitted','submitted','zero'] and '75% Complete' in prog and '3 of 4' in prog.replace('\n',' '), f"{r1} | {prog} | {badges}")
+        # edit replaces
+        await pg.click(f".lm-row[data-did='{A}'] [data-lm='edit']"); await W(300); await pg.fill(f".lm-row[data-did='{A}'] .lm-in", "8"); await pg.click(f".lm-row[data-did='{A}'] [data-lm='save']"); await W(700); await clear()
+        ra2 = await L(A,T); act = await pg.evaluate(f"BDCC.data().activity.find(a=>a.dealerId==='{A}'&&a.action==='Lead count edited')")
+        check("06 edit replaces 5 with 8 (not 13); original kept in activity log", ra2['c']==8 and ra2['id']==ra['id'] and act and act['prev']=='5' and act['next']=='8' and act['leadDay']==T, f"{ra2['c']} {act and (act['prev'],act['next'],act['by'])}")
+        # historical via matrix cell (17 Dec)
+        H = await pg.evaluate(f"(()=>{{const x=new Date('{T}T00:00:00Z'); x.setUTCDate(x.getUTCDate()-3); return x.toISOString().slice(0,10)}})()")
+        await pg.click(f"[data-cell='{B}|{H}']"); await W(500)
+        pop = await pg.evaluate("document.querySelector('.modal').innerText"); await pg.screenshot(path="04-edit-popup.png")
+        await pg.fill("#leN", "4"); await pg.click("#leSave"); await W(700); await clear()
+        rh = await L(B,H); cellt = await pg.inner_text(f"[data-cell='{B}|{H}']")
+        ah = await pg.evaluate(f"BDCC.data().activity.find(a=>a.dealerId==='{B}'&&a.leadDay==='{H}')")
+        check("07 historical entry through calendar cell", 'Enter Lead Count' in pop and 'Previous Lead Count' in pop and 'Not reported' in pop and rh['c']==4 and cellt=='4' and ah['action']=='Historical lead entry', f"{rh} {cellt} {ah and ah['action']}")
+        # duplicates
+        await pg.click(f"[data-cell='{B}|{H}']"); await W(400); await pg.fill("#leN","6"); await pg.click("#leSave"); await W(600); await clear()
+        n_rec = await pg.evaluate(f"Object.keys(BDCC.data().leads['{B}']).filter(d=>d==='{H}').length"); total_ids = await pg.evaluate("(()=>{const ids=[];Object.values(BDCC.data().leads).forEach(o=>Object.values(o).forEach(r=>ids.push(r.id)));return [ids.length,new Set(ids).size]})()")
+        check("08 no duplicate daily records (one per dealer+date, unique IDs)", n_rec==1 and (await L(B,H))['c']==6 and total_ids[0]==total_ids[1]==4, f"{total_ids}")
+        # not-in-campaign cells not clickable; future not offered
+        na = await pg.evaluate("[document.querySelectorAll('#lmHistBody td.s-na[data-cell]').length, document.querySelectorAll('#lmHistBody td.s-na').length]")
+        cols = await pg.evaluate("document.querySelectorAll('#lmHistBody thead th').length-2")
+        first = await pg.evaluate("document.querySelector('#lmHistBody thead th:nth-child(2)').innerText")
+        check("09 30 date columns, today first & highlighted; dates before the campaign are locked", cols==30 and first.startswith('Today') and na[0]==0 and na[1]>0, f"cols={cols} first={first!r} na={na}")
+        # filters
+        before = len(await rows())
+        await pg.select_option("#lfDealer", A); await W(300); m1 = await pg.evaluate("document.querySelectorAll('#lmHistBody tbody tr').length")
+        await pg.select_option("#lfDealer", "all"); await W(200)
+        city = await pg.evaluate(f"BDCC.data().dealers.find(d=>d.id==='{C}').town")
+        await pg.select_option("#lfCity", city); await W(300); m2 = await pg.evaluate("[...document.querySelectorAll('#lmHistBody tbody th')].map(t=>t.innerText)")
+        await pg.select_option("#lfCity", "all"); await W(200)
+        await pg.select_option("#lfRange", "7"); await W(300); c7 = await pg.evaluate("document.querySelectorAll('#lmHistBody thead th').length-2")
+        await pg.fill("#lfDate", H); await pg.dispatch_event("#lfDate","change"); await W(300); cd = await pg.evaluate("[document.querySelectorAll('#lmHistBody thead th').length-2, document.querySelector('#lmHistBody tfoot td').innerText]")
+        await pg.click("[data-lh='reset']"); await W(300)
+        await pg.select_option("#lfStatus", "zero"); await W(200); await pg.click("[data-lv='list']"); await W(400)
+        lz = await pg.evaluate("[...document.querySelectorAll('#lmHistBody tbody tr')].map(r=>r.innerText.replace(/\\s+/g,' '))")
+        await pg.screenshot(path="05-list-zero.png", full_page=True)
+        await pg.select_option("#lfStatus", "pending"); await W(300); lp = await pg.evaluate("document.querySelectorAll('#lmHistBody tbody tr').length")
+        after = len(await rows())
+        check("10 filters: dealer, city, date range, single date, status (list view); today's entry unaffected", m1==1 and len(m2)>=1 and c7==7 and cd[0]==1 and cd[1]=='6' and len(lz)==1 and 'Zero Confirmed' in lz[0] and lp>=1 and before==after==4, f"dealer={m1} city={m2} 7d={c7} date={cd} zero={lz} pend={lp}")
+        await pg.click("[data-lh='reset']"); await W(300); await pg.click("[data-lv='matrix']"); await W(300)
+        await pg.screenshot(path="06-matrix.png", full_page=True)
+        # export
+        await pg.click("[data-lh='export']"); await W(300); await pg.check("input[name=leSet][value='30']")
+        async with pg.expect_download() as dl: await pg.click("#leGo")
+        f = await dl.value; await f.save_as("rm-leads.xlsx")
+        ws = openpyxl.load_workbook("rm-leads.xlsx").active; hdr=[c.value for c in ws[1]]; data=list(ws.iter_rows(min_row=2, values_only=True))
+        zero_rows=[r for r in data if r[8]=='Zero Confirmed']; pend_rows=[r for r in data if r[8]=='Pending']
+        check("11 Excel export: spec columns, zero=0 vs pending blank, only own dealers", hdr[:3]==['Reporting Date','Dealer ID','Dealer Business Name'] and hdr[-1]=='Last Modified Date and Time' and len(hdr)==14 and 'Timing' in hdr and zero_rows and all(r[7]==0 for r in zero_rows) and pend_rows and all(r[7] in (None,'') for r in pend_rows) and set(r[1] for r in data)<= {A,B,C,D}, f"{len(data)} rows, zero={len(zero_rows)} pending={len(pend_rows)}")
+        # RM dashboard + nav badge
+        await pg.goto(URL+"#dashboard"); await W(1500); await clear()
+        dk = await pg.evaluate("[...document.querySelectorAll('#dashBody .kpi')].map(k=>k.innerText.replace(/\\s+/g,' ')).filter(t=>/Today.s Leads|Compliance/.test(t))")
+        badge = await pg.evaluate("(document.querySelector('[data-route=\"lead-management\"] .nav-badge')||{}).textContent||'0'")
+        check("12 RM dashboard: Today's Leads 10, 3/4 reported; nav badge 1 pending", any(t.startswith("Today's Leads 10") and '3/4' in t for t in dk) and badge.strip()=='1', f"{dk} badge={badge}")
+        # persistence
+        await pg.reload(); await W(1500); await lm()
+        per = await pg.evaluate(f"[BDCC.data().leads['{A}']['{T}'].c, BDCC.data().leads['{C}']['{T}'].c, BDCC.data().leads['{B}']['{H}'].c]")
+        check("13 records persist after refresh", per==[8,0,6], str(per))
+        # admin view
+        await logout(); await login('admin'); await lm()
+        ar = await rows(); hdr_rm = await pg.evaluate("document.querySelector('.lm-headrow').innerText")
+        rmopts = await pg.evaluate("[...document.querySelectorAll('#lfRm option')].map(o=>o.text)")
+        check("14 Admin sees all 8 dealers with RM column and a dynamic RM filter", len(ar)==8 and 'RM' in hdr_rm and set(['Charith','Manoj','Sumila','Thilan'])<=set(rmopts), f"{len(ar)} {rmopts}")
+        await pg.select_option("#lfRm", await pg.evaluate("BDCC.data().rms.find(r=>r.name==='Thilan').id")); await W(300)
+        rmrows = await pg.evaluate("document.querySelectorAll('#lmHistBody tbody tr').length")
+        # admin correction of RM record
+        await pg.click(f"[data-cell='{A}|{T}']"); await W(400); await pg.fill("#leN", "9"); await pg.click("#leSave"); await W(700); await clear()
+        ac = await pg.evaluate(f"BDCC.data().activity.find(a=>a.dealerId==='{A}'&&a.action==='Administrative correction')")
+        rec = await L(A,T)
+        check("15 RM filter works; Admin correction logged, original submitter kept", rmrows==4 and ac and ac['prev']=='8' and ac['next']=='9' and rec['by']=='RM-004' and rec['mby']=='Admin', f"rows={rmrows} {ac and ac['action']} by={rec['by']} mby={rec['mby']}")
+        await pg.click("[data-lh='history']"); await W(500); hist = await pg.evaluate("document.querySelector('#lmAct').innerText"); await pg.click(".modal [data-close]"); await W(300)
+        check("16 View History lists lead activity", 'Administrative correction' in hist and 'Historical lead entry' in hist and 'Zero leads confirmed' in hist, hist[:120].replace('\n',' '))
+        await pg.goto(URL+"#dashboard"); await W(1500)
+        adk = await pg.evaluate("[...document.querySelectorAll('#dashBody .kpi')].map(k=>k.innerText.replace(/\\s+/g,' ')).filter(t=>/Today.s Leads|Zero Leads|Compliance/.test(t))")
+        check("17 Admin dashboard: Today's Leads 11, 3/8 reported, 1 zero-lead dealer", any(t.startswith("Today's Leads 11") and '3/8' in t for t in adk) and any('Zero Leads 1' in t for t in adk), str(adk))
+        # dealer profile lead tab
+        await pg.goto(URL+"#dealer-management"); await W(1100); await pg.click(f"tr:has-text('{B}') >> nth=0"); await W(900)
+        await pg.click("text=Lead Performance >> visible=true >> nth=-1"); await W(500)
+        dp = await pg.evaluate("(document.querySelector('#dpLead')||{}).innerText||''")
+        check("18 dealer profile lead history from the same records", '6' in dp and 'Thilan' in dp and 'Submitted' in dp, dp.replace('\n',' ')[:160])
+        # mobile
+        m = await b.new_context(viewport={"width":390,"height":844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+        mp = await m.new_page()
+        await mp.goto(URL); await mp.evaluate(f"localStorage.setItem('bdcc.campaignData', {repr('')} )") if False else None
+        state = await pg.evaluate("JSON.stringify(Object.fromEntries(Object.keys(localStorage).map(k=>[k,localStorage.getItem(k)])))")
+        await mp.goto(URL); await mp.evaluate(f"(s=>{{const o=JSON.parse(s); Object.entries(o).forEach(([k,v])=>localStorage.setItem(k,v));}})({state!r})"); await mp.reload(); await mp.wait_for_timeout(800)
+        if True: await env_login(mp, 'rm.thilan'); await mp.wait_for_timeout(1500)
+        else:
+            await mp.click("#profileBtn"); await mp.click("#profileDD [data-logout]"); await mp.wait_for_timeout(300); await mp.click(".modal [data-act='yes']"); await mp.wait_for_timeout(500); await env_login(mp, 'rm.thilan'); await mp.wait_for_timeout(1500)
+        await mp.goto(URL+"#lead-management"); await mp.wait_for_timeout(1200); await mp.evaluate("document.querySelectorAll('.toast').forEach(t=>t.remove())")
+        mv = await mp.evaluate("[document.documentElement.scrollWidth, document.querySelector('[data-lv=list]').classList.contains('on'), getComputedStyle(document.querySelector('.lm-headrow')).display, document.querySelector('.lm-row[data-did] .lm-in') ? document.querySelector('.lm-row[data-did] .lm-in').getBoundingClientRect().height : 0, document.querySelector('.lm-row[data-did] .lm-in').inputMode]")
+        await mp.screenshot(path="07-mobile.png", full_page=True)
+        await mp.fill(".lm-row[data-did] .lm-in", "1"); await mp.click(".lm-row[data-did] [data-lm='save']"); await mp.wait_for_timeout(700)
+        mob = await mp.evaluate(f"BDCC.data().leads['{D}']['{T}']")
+        check("19 mobile: dealer cards, no sideways scroll, list view default, numeric keypad, save works", mv[0]<=390 and mv[1] and mv[2]=='none' and mv[3]>=50 and mv[4]=='numeric' and mob and mob['c']==1, str(mv))
+        await m.close()
+        print("ERRORS:", errs or "none"); print(f"{sum(1 for _,o in R if o)}/{len(R)} passed")
+        await b.close()
+asyncio.run(main())

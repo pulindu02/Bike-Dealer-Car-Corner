@@ -1,0 +1,14 @@
+{
+  "name": "bike-dealer-car-corner",
+  "version": "2.0.0",
+  "private": true,
+  "description": "BIKE DEALER CAR CORNER — Vehicle Deployment & Lead Monitoring System (hosted server)",
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "backup": "node tools/backup.js",
+    "reset-password": "node tools/reset-password.js"
+  },
+  "license": "UNLICENSED"
+}

@@ -1,0 +1,27 @@
+# systemd unit for BIKE DEALER CAR CORNER.
+# 1. Copy the server folder to /opt/bdcc and create a user:  sudo useradd --system --home /opt/bdcc bdcc && sudo chown -R bdcc:bdcc /opt/bdcc
+# 2. sudo cp deploy/linux/bdcc.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now bdcc
+# 3. First start: sudo cat /opt/bdcc/data/INITIAL-ADMIN-PASSWORD.txt   (or: journalctl -u bdcc)
+[Unit]
+Description=BIKE DEALER CAR CORNER
+After=network.target
+
+[Service]
+Type=simple
+User=bdcc
+Group=bdcc
+WorkingDirectory=/opt/bdcc
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/bdcc/data
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

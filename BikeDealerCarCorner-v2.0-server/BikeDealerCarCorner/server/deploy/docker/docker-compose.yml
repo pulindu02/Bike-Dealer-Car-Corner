@@ -1,0 +1,14 @@
+# From the server folder:  docker compose -f deploy/docker/docker-compose.yml up -d --build
+# First start: docker compose -f deploy/docker/docker-compose.yml logs bdcc   (shows the Admin's one-time password)
+services:
+  bdcc:
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    environment:
+      PUBLIC_URL: https://bdcc.yourcompany.lk
+      TRUST_PROXY: "true"
+      COOKIE_SECURE: "true"
+    volumes: ["bdcc-data:/app/data"]
+volumes:
+  bdcc-data:

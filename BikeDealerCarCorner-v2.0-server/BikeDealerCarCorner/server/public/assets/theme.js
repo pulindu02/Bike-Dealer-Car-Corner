@@ -1,0 +1,1 @@
+(function () { try { var t = JSON.parse(localStorage.getItem('bdcc.theme')); if (t !== 'light' && t !== 'dark') t = 'dark'; document.documentElement.setAttribute('data-theme', t); } catch (e) {} })();
